@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Air-Canvas | Mobile & Desktop</title>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+    body { background: #111; color: #fff; overflow: hidden; height: 100dvh; display: flex; flex-direction: column; }
+
+    /* Top Toolbar (Mobile aur Desktop dono par scrollable/responsive) */
+    .toolbar {
+      display: flex; gap: 6px; padding: 8px; background: #1c1c1c;
+      overflow-x: auto; white-space: nowrap; z-index: 10; border-bottom: 1px solid #333;
+    }
+    .btn {
+      padding: 8px 12px; border: none; border-radius: 6px; font-weight: 700;
+      font-size: 12px; cursor: pointer; color: #fff; flex-shrink: 0;
+      position: relative; overflow: hidden;
+    }
+    .btn.active-color, .btn.active-bg { outline: 3px solid #fff; outline-offset: -3px; }
+    .btn.dwell-hover { outline: 3px solid #00ffff; outline-offset: -3px; }
+    .btn::after {
+      content: ""; position: absolute; z-index: 1; left: 0; bottom: 0; height: 5px;
+      width: 0; background: #fff;
+    }
+    .btn.dwell-hover::after { animation: dwell-progress 600ms linear forwards; }
+    .btn.dwell-hover.dwell-clicked::after { animation: none; width: 0; }
+    @keyframes dwell-progress { to { width: 100%; } }
+
+    /* Main Canvas Area */
+    .stage { position: relative; flex: 1; width: 100%; overflow: hidden; }
+    video, canvas {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover;
+    }
+    video { transform: scaleX(-1); }
+
+    /* Floating Gesture Guide (Phone par chhota, Laptop par bada) */
+    .guide-box {
+      position: absolute; top: 10px; right: 10px; background: rgba(0, 0, 0, 0.75);
+      border: 1px solid #555; border-radius: 8px; padding: 8px 10px; font-size: 11px; z-index: 5;
+      max-width: 175px;
+    }
+    .guide-box h4 { color: #00ffff; margin-bottom: 5px; font-size: 11px; }
+    .guide-item { padding: 3px 5px; border-radius: 4px; margin-bottom: 3px; color: #ddd; }
+    .guide-item.active { background: #009900; color: #fff; font-weight: bold; }
+
+    /* Bottom Status Bar */
+    .footer {
+      background: #1c1c1c; padding: 8px 12px; font-size: 12px;
+      display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #333;
+      gap: 8px; min-height: 34px;
+    }
+    #toast {
+      position: fixed; z-index: 30; top: 72px; left: 50%; transform: translate(-50%, -12px);
+      padding: 14px 22px; border: 2px solid #00ffff; border-radius: 10px;
+      background: rgba(0, 35, 40, 0.96); color: #fff; font-size: 18px; font-weight: 800;
+      text-align: center; opacity: 0; pointer-events: none; transition: opacity 160ms, transform 160ms;
+      box-shadow: 0 0 22px rgba(0, 255, 255, 0.45);
+    }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); }
+    #slideInfo, #modeInfo { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    @media (max-width: 480px) {
+      .guide-box { max-width: 150px; max-height: calc(100% - 20px); overflow-y: auto; font-size: 10px; }
+      .guide-box h4 { font-size: 10px; }
+      .footer { font-size: 10px; padding: 6px 8px; }
+      .toolbar { padding: 6px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Controls -->
+  <div class="toolbar">
+    <button class="btn" style="background:#0066ff" onclick="setColor('#0066ff', this)">BLUE</button>
+    <button class="btn" style="background:#00b300" onclick="setColor('#00b300', this)">GREEN</button>
+    <button class="btn" style="background:#e60000" onclick="setColor('#e60000', this)">RED</button>
+    <button class="btn active-color" style="background:#ffd700; color:#000" onclick="setColor('#ffd700', this)">YELLOW</button>
+    <button class="btn active-bg" style="background:#555" onclick="setBg('CAMERA', this)">BG:CAM</button>
+    <button class="btn" style="background:#000; border:1px solid #555" onclick="setBg('BLACK', this)">BG:BLK</button>
+    <button class="btn" style="background:#eee; color:#000" onclick="setBg('WHITE', this)">BG:WHT</button>
+    <button class="btn" style="background:#235523" onclick="setBg('GREEN', this)">BG:GRN</button>
+    <button class="btn" style="background:#444" onclick="prevSlide()">◀ PREV</button>
+    <button class="btn" style="background:#444" onclick="nextSlide()">NEXT ▶</button>
+    <button class="btn" style="background:#990099" onclick="saveSlide()">SAVE PNG</button>
+  </div>
+
+  <!-- Drawing Stage -->
+  <div class="stage" id="stage">
+    <video id="webcam" playsinline></video>
+    <canvas id="bgCanvas"></canvas>
+    <canvas id="drawCanvas"></canvas>
+    <canvas id="pointerCanvas"></canvas>
+
+    <!-- Live Gesture Guide -->
+    <div class="guide-box">
+      <h4>GESTURE GUIDE</h4>
+      <div class="guide-item" id="g-draw">☝️ 1 Finger: Draw</div>
+      <div class="guide-item" id="g-move">✌️ 2 Fingers: Move/Hover</div>
+      <div class="guide-item" id="g-clear">🖐️ Open Palm: Clear</div>
+      <div class="guide-item" id="g-next">👍 Thumbs Up: Next Slide</div>
+    </div>
+  </div>
+
+  <!-- Bottom Bar -->
+  <div class="footer">
+    <span id="slideInfo">Slide: 1 / 1</span>
+    <span id="modeInfo">Mode: Loading Camera...</span>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const video = document.getElementById("webcam");
+    const bgCanvas = document.getElementById("bgCanvas");
+    const drawCanvas = document.getElementById("drawCanvas");
+    const pointerCanvas = document.getElementById("pointerCanvas");
+    const bgCtx = bgCanvas.getContext("2d");
+    const drawCtx = drawCanvas.getContext("2d");
+    const ptrCtx = pointerCanvas.getContext("2d");
+
+    let penColor = "#ffd700";
+    let bgMode = "CAMERA";
+    let slides = [null];
+    let currentSlide = 0;
+    let prevX = null, prevY = null;
+    let drawStartFrames = 0;
+    let cooldown = 0;
+    let slideLoadToken = 0;
+    let toastTimer = null;
+
+    class OneEuroFilter {
+      constructor(minCutoff = 1.2, beta = 0.03, derivativeCutoff = 1.0) {
+        this.minCutoff = minCutoff;
+        this.beta = beta;
+        this.derivativeCutoff = derivativeCutoff;
+        this.reset();
+      }
+
+      alpha(cutoff, elapsed) {
+        const tau = 1 / (2 * Math.PI * cutoff);
+        return 1 / (1 + tau / elapsed);
+      }
+
+      reset() {
+        this.value = null;
+        this.derivative = 0;
+        this.timestamp = null;
+      }
+
+      filter(value, timestamp) {
+        if (this.value === null) {
+          this.value = value;
+          this.timestamp = timestamp;
+          return value;
+        }
+        const elapsed = Math.max(timestamp - this.timestamp, 1 / 120);
+        const rawDerivative = (value - this.value) / elapsed;
+        const derivativeAlpha = this.alpha(this.derivativeCutoff, elapsed);
+        this.derivative = derivativeAlpha * rawDerivative + (1 - derivativeAlpha) * this.derivative;
+        const cutoff = this.minCutoff + this.beta * Math.abs(this.derivative);
+        const valueAlpha = this.alpha(cutoff, elapsed);
+        this.value = valueAlpha * value + (1 - valueAlpha) * this.value;
+        this.timestamp = timestamp;
+        return this.value;
+      }
+    }
+
+    const xFilter = new OneEuroFilter();
+    const yFilter = new OneEuroFilter();
+
+    function showToast(message) {
+      const toast = document.getElementById("toast");
+      toast.textContent = message;
+      toast.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove("show"), 2200);
+    }
+
+    document.querySelectorAll(".toolbar .btn").forEach(button => {
+      let dwellTimer = null;
+      let dwellTriggered = false;
+      button.addEventListener("pointerenter", () => {
+        button.classList.add("dwell-hover");
+        dwellTriggered = false;
+        dwellTimer = setTimeout(() => {
+          dwellTriggered = true;
+          button.click();
+        }, 600);
+      });
+      button.addEventListener("pointerleave", () => {
+        clearTimeout(dwellTimer);
+        dwellTimer = null;
+        dwellTriggered = false;
+        button.classList.remove("dwell-hover");
+        button.classList.remove("dwell-clicked");
+      });
+      button.addEventListener("click", () => {
+        if (!dwellTriggered) {
+          clearTimeout(dwellTimer);
+          button.classList.add("dwell-clicked");
+        }
+        dwellTriggered = true;
+      });
+    });
+
+    function resizeCanvases() {
+      saveCurrentState();
+      const stage = document.getElementById("stage");
+      const w = stage.clientWidth, h = stage.clientHeight;
+      if (!w || !h) return;
+      [bgCanvas, drawCanvas, pointerCanvas].forEach(c => { c.width = w; c.height = h; });
+      applyBg();
+      loadSlide();
+    }
+    window.addEventListener("resize", resizeCanvases);
+    resizeCanvases();
+
+    function setColor(col, btn) {
+      penColor = col;
+      document.querySelectorAll(".toolbar .btn").forEach(b => b.classList.remove("active-color"));
+      if (btn) {
+        btn.classList.add("active-color");
+        showToast(`Switched to ${btn.textContent.trim()} Pen`);
+      }
+    }
+
+    function setBg(mode, btn) {
+      bgMode = mode;
+      document.querySelectorAll(".toolbar .btn").forEach(b => b.classList.remove("active-bg"));
+      if (btn) {
+        btn.classList.add("active-bg");
+        showToast(`Switched to ${mode.charAt(0) + mode.slice(1).toLowerCase()} Board`);
+      }
+      applyBg();
+    }
+
+    function applyBg() {
+      const w = bgCanvas.width, h = bgCanvas.height;
+      bgCtx.clearRect(0, 0, w, h);
+      if (bgMode === "BLACK") { bgCtx.fillStyle = "#000"; bgCtx.fillRect(0, 0, w, h); }
+      else if (bgMode === "WHITE") { bgCtx.fillStyle = "#fff"; bgCtx.fillRect(0, 0, w, h); }
+      else if (bgMode === "GREEN") { bgCtx.fillStyle = "#235523"; bgCtx.fillRect(0, 0, w, h); }
+    }
+
+    function saveCurrentState() {
+      slides[currentSlide] = drawCanvas.toDataURL();
+    }
+
+    function nextSlide() {
+      saveCurrentState();
+      currentSlide++;
+      if (currentSlide >= slides.length) slides.push(null);
+      loadSlide();
+      showToast(`Switched to Slide ${currentSlide + 1}`);
+    }
+
+    function prevSlide() {
+      if (currentSlide > 0) {
+        saveCurrentState();
+        currentSlide--;
+        loadSlide();
+        showToast(`Switched to Slide ${currentSlide + 1}`);
+      } else {
+        showToast("Already on the first slide");
+      }
+    }
+
+    function loadSlide() {
+      const token = ++slideLoadToken;
+      drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+      if (slides[currentSlide]) {
+        const img = new Image();
+        img.onload = () => {
+          if (token === slideLoadToken) {
+            drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+            drawCtx.drawImage(img, 0, 0, drawCanvas.width, drawCanvas.height);
+          }
+        };
+        img.src = slides[currentSlide];
+      }
+      document.getElementById("slideInfo").innerText = `Slide: ${currentSlide + 1} / ${slides.length}`;
+    }
+
+    function saveSlide() {
+      const temp = document.createElement("canvas");
+      temp.width = drawCanvas.width; temp.height = drawCanvas.height;
+      const tCtx = temp.getContext("2d");
+      if (bgMode === "CAMERA") {
+        tCtx.save();
+        tCtx.translate(temp.width, 0);
+        tCtx.scale(-1, 1);
+        if (video.readyState >= 2) tCtx.drawImage(video, 0, 0, temp.width, temp.height);
+        else tCtx.fillStyle = "#000";
+        tCtx.restore();
+        if (video.readyState < 2) tCtx.fillRect(0, 0, temp.width, temp.height);
+      } else if (bgMode === "WHITE") tCtx.fillStyle = "#fff";
+      else if (bgMode === "GREEN") tCtx.fillStyle = "#235523";
+      else tCtx.fillStyle = "#000";
+      if (bgMode !== "CAMERA" || video.readyState < 2) tCtx.fillRect(0, 0, temp.width, temp.height);
+      tCtx.drawImage(drawCanvas, 0, 0);
+
+      const link = document.createElement("a");
+      link.download = `air_canvas_slide_${currentSlide + 1}.png`;
+      link.href = temp.toDataURL();
+      link.click();
+      showToast("Saved Slide PNG!");
+    }
+
+    function highlightGuide(id) {
+      ["g-draw", "g-move", "g-clear", "g-next"].forEach(g => {
+        document.getElementById(g).classList.toggle("active", g === id);
+      });
+    }
+
+    // Gesture classification (1 Finger, 2 Fingers, Open Palm, Thumbs Up)
+    function detectGesture(lm) {
+      const indexUp  = lm[8].y < lm[6].y;
+      const middleUp = lm[12].y < lm[10].y;
+      const ringUp   = lm[16].y < lm[14].y;
+      const pinkyUp  = lm[20].y < lm[18].y;
+      const thumbUp  = lm[4].y < lm[3].y - 0.02 && lm[4].y < lm[6].y;
+
+      if (indexUp && middleUp && ringUp && pinkyUp) return "CLEAR";
+      if (indexUp && middleUp && !ringUp && !pinkyUp) return "MOVE";
+      if (indexUp && !middleUp && !ringUp && !pinkyUp) return "DRAW";
+      if (thumbUp && !indexUp && !middleUp && !ringUp && !pinkyUp) return "NEXT";
+      return "UNKNOWN";
+    }
+
+    if (typeof Hands === "undefined") {
+      document.getElementById("modeInfo").innerText = "Mode: MediaPipe could not load";
+      throw new Error("MediaPipe Hands script could not be loaded. Check your internet connection.");
+    }
+
+    const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+
+    hands.onResults(res => {
+      ptrCtx.clearRect(0, 0, pointerCanvas.width, pointerCanvas.height);
+      if (cooldown > 0) cooldown--;
+
+      if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
+        const lm = res.multiHandLandmarks[0];
+        // Mirror and map through the same cover-crop used by the video element.
+        const w = drawCanvas.width;
+        const h = drawCanvas.height;
+        const videoW = video.videoWidth || 640;
+        const videoH = video.videoHeight || 480;
+        const scale = Math.max(w / videoW, h / videoH);
+        const renderedW = videoW * scale;
+        const renderedH = videoH * scale;
+        const offsetX = (renderedW - w) / 2;
+        const offsetY = (renderedH - h) / 2;
+        const x = w - (lm[8].x * renderedW - offsetX);
+        const y = lm[8].y * renderedH - offsetY;
+        const timestamp = performance.now() / 1000;
+        const smoothX = xFilter.filter(x, timestamp);
+        const smoothY = yFilter.filter(y, timestamp);
+
+        // Finger pointer circle
+        ptrCtx.beginPath();
+        ptrCtx.arc(smoothX, smoothY, 8, 0, Math.PI * 2);
+        ptrCtx.fillStyle = penColor;
+        ptrCtx.fill();
+
+        const gesture = detectGesture(lm);
+        document.getElementById("modeInfo").innerText = gesture === "UNKNOWN"
+          ? "Mode: No gesture"
+          : `Mode: ${gesture}`;
+
+        if (gesture === "DRAW") {
+          highlightGuide("g-draw");
+          drawStartFrames++;
+          if (drawStartFrames >= 3) {
+            if (prevX !== null && prevY !== null) {
+              drawCtx.strokeStyle = penColor;
+              drawCtx.lineWidth = 5;
+              drawCtx.lineCap = "round";
+              drawCtx.lineJoin = "round";
+              drawCtx.beginPath();
+              drawCtx.moveTo(prevX, prevY);
+              drawCtx.lineTo(smoothX, smoothY);
+              drawCtx.stroke();
+            }
+            prevX = smoothX; prevY = smoothY;
+          } else {
+            prevX = null; prevY = null;
+          }
+        } else {
+          prevX = null; prevY = null;
+          drawStartFrames = 0;
+          if (gesture === "MOVE") highlightGuide("g-move");
+          else if (gesture === "CLEAR" && cooldown === 0) {
+            highlightGuide("g-clear");
+            drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+            saveCurrentState();
+            cooldown = 35;
+          } else if (gesture === "NEXT" && cooldown === 0) {
+            highlightGuide("g-next");
+            nextSlide();
+            cooldown = 40;
+          } else if (gesture === "UNKNOWN") {
+            highlightGuide("");
+            document.getElementById("modeInfo").innerText = "Mode: No gesture";
+          }
+        }
+      } else {
+        prevX = null; prevY = null;
+        drawStartFrames = 0;
+        xFilter.reset();
+        yFilter.reset();
+        highlightGuide("");
+        document.getElementById("modeInfo").innerText = "Mode: Show Hand";
+      }
+    });
+
+    if (typeof Camera === "undefined") {
+      document.getElementById("modeInfo").innerText = "Mode: Camera helper could not load";
+      throw new Error("MediaPipe camera helper script could not be loaded. Check your internet connection.");
+    }
+
+    const camera = new Camera(video, {
+      onFrame: async () => { await hands.send({ image: video }); },
+      width: 640, height: 480
+    });
+    camera.start().catch(err => {
+      prevX = null;
+      prevY = null;
+      highlightGuide("");
+      document.getElementById("modeInfo").innerText =
+        "Mode: Camera unavailable - allow camera permission";
+      console.error("Camera start failed:", err);
+    });
+  </script>
+</body>
+</html>
